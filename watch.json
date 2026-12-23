@@ -1,0 +1,9 @@
+{
+  "grilling": {
+    "url": "https://github.com/mattpocock/skills.git",
+    "sub": "skills/productivity/grilling",
+    "commit": "688f28b1fffc493a91d0d92f4a41ec1a8a853194",
+    "tree": "0c1baffd5df8c711b6cb2c68948d671fbfa745fb",
+    "used_in": "ask-grill-review 의 A(그릴). grill-me 는 grilling 을 부르기만 한다"
+  }
+}

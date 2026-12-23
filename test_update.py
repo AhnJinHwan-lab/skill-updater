@@ -3,7 +3,7 @@ import json, os, subprocess, sys, tempfile
 from pathlib import Path
 
 T = Path(tempfile.mkdtemp(prefix="skill_updater_test_"))
-os.environ |= {"CLAUDE_CONFIG_DIR": str(T / "claude"), "SKILL_UPDATER_AGENTS": str(T / "agents"), "PYTHONIOENCODING": "utf-8"}
+os.environ |= {"CLAUDE_CONFIG_DIR": str(T / "claude"), "SKILL_UPDATER_AGENTS": str(T / "agents"), "PYTHONIOENCODING": "utf-8", "SKILL_UPDATER_WATCH": str(T / "watch.json")}
 os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
 import update as u
 
@@ -56,9 +56,28 @@ def skills():
     assert cli("apply", "demo")[0] and "v2" in (demo / "SKILL.md").read_text(), "깨진 버전은 적용하지 않는다"
     cli("skip", "demo")
     assert u.check()[0] == {}
+    commit(src, {"other.txt": "3"})
+    assert u.check()[0] == {}, "건너뛴 버전은 다른 파일이 바뀌어도 다시 알리지 않는다"
     assert cli("rollback", "demo")[0] == 0
     assert "v1" in (demo / "SKILL.md").read_text() and u.load(u.LOCK)["skills"]["demo"]["commit"] == old
     print("ok 스킬")
+
+    # 옮겨 적어 쓰는 원본: 알리기만 한다
+    w = T / "w"
+    w1 = commit(w, {"g/SKILL.md": md("g", "v1")})
+    u.save(u.WATCH, {"g": {"url": w.as_uri(), "sub": "g", "commit": w1, "tree": sh("git", "rev-parse", "HEAD:g", cwd=w), "used_in": "x"}})
+    assert "g" not in u.check()[0]
+    w2 = commit(w, {"g/SKILL.md": md("g", "v2")})
+    assert u.check()[0]["g"] == w2
+    cli("review", "g")
+    diff = (u.WORK / "review/g/changes.diff").read_text(encoding="utf-8")
+    assert "-v1" in diff and "+v2" in diff
+    assert cli("apply", "g")[0], "원본은 설치하지 않는다"
+    cli("skip", "g")
+    assert "g" not in u.check()[0]
+    w3 = commit(w, {"g/SKILL.md": md("g", "v3")})
+    assert u.check()[0]["g"] == w3
+    print("ok 지켜보는 원본")
 
     # 자기 자신처럼 git 저장소로 설치한 스킬
     me = T / "me"

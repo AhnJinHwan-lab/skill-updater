@@ -11,6 +11,7 @@ WORK = CLAUDE / "skill-updates"
 LOCK = AGENTS / ".skill-lock.json"
 PLUGINS = CLAUDE / "plugins" / "installed_plugins.json"
 STATE = WORK / "state.json"
+WATCH = Path(os.environ.get("SKILL_UPDATER_WATCH") or Path(__file__).with_name("watch.json"))  # 옮겨 적어 쓰는 원본. 알리기만 한다
 
 
 def load(path, default=None):
@@ -70,7 +71,27 @@ def sources():
                 out[d.name] = {"kind": "git", "url": git(d, "remote", "get-url", "origin"), "sub": ".", "dir": str(d), "old": git(d, "rev-parse", "HEAD")}
             except RuntimeError:
                 pass  # 아직 깃허브에 연결하지 않은 저장소
+    seen = (load(STATE) or {}).get("watched", {})
+    for name, v in (load(WATCH) or {}).items():
+        v = v | seen.get(name, {})
+        out.setdefault(name, {"kind": "watch", "url": v["url"], "sub": v["sub"], "dir": None, "old": v["commit"], "tree": v["tree"], "used_in": v["used_in"]})
     return out
+
+
+def plugin_version(repo, s, commit):
+    prefix = "" if s["sub"] == "." else s["sub"] + "/"
+    try:
+        return json.loads(git(repo, "show", f"{commit}:{prefix}.claude-plugin/plugin.json")).get("version")
+    except RuntimeError:
+        return None
+
+
+def ident(s, commit):
+    """건너뛸 버전을 가리는 값. 저장소의 다른 파일만 바뀌면 같은 값이다."""
+    repo, _ = fetch(s["url"], commit)
+    if s["kind"] in ("skill", "watch"):
+        return git(repo, "rev-parse", f"{commit}:{s['sub']}")
+    return (plugin_version(repo, s, commit) if s["kind"] == "plugin" else None) or commit
 
 
 def newer(s):
@@ -78,14 +99,10 @@ def newer(s):
     repo, commit = fetch(s["url"])
     if commit == s["old"]:
         return None
-    if s["kind"] == "skill":
+    if s["kind"] in ("skill", "watch"):
         return commit if git(repo, "rev-parse", f"{commit}:{s['sub']}") != s["tree"] else None
     if s["kind"] == "plugin":
-        prefix = "" if s["sub"] == "." else s["sub"] + "/"
-        try:
-            version = json.loads(git(repo, "show", f"{commit}:{prefix}.claude-plugin/plugin.json")).get("version")
-        except RuntimeError:
-            version = None
+        version = plugin_version(repo, s, commit)
         # 버전이 적힌 플러그인은 버전이 바뀌어야 claude plugin update 가 새로 받는다
         return None if version and version == s["version"] else commit
     try:  # 아직 올리지 않은 내 커밋만 앞서 있으면 새 버전이 아니다
@@ -101,7 +118,10 @@ def check():
 
     def one(name):
         try:
-            return name, newer(src[name]), None
+            commit = newer(src[name])
+            if commit and name in skipped and skipped[name] == ident(src[name], commit):
+                commit = None
+            return name, commit, None
         except Exception as e:
             return name, None, str(e)
 
@@ -113,7 +133,7 @@ def check():
             for name, commit, err in group:
                 if err:
                     failed[name] = err
-                elif commit and skipped.get(name) != commit:
+                elif commit:
                     found[name] = commit
     exe = shutil.which("agent-reach")
     if exe:  # 버전을 지정해 받을 수 없어서 알리기만 한다
@@ -155,6 +175,11 @@ def review(name):
     rmtree(base)
     new = base / "new"
     shutil.copytree(repo / s["sub"], new, ignore=shutil.ignore_patterns(".git"))
+    if s["kind"] == "watch":
+        s["dir"] = str(base / "old")
+        fetch(s["url"], s["old"])
+        git(repo, "checkout", "-q", "-f", s["old"])
+        shutil.copytree(repo / s["sub"], s["dir"])
     p = subprocess.run(["git", "diff", "--no-index", "--no-ext-diff", "--ignore-cr-at-eol", "--stat=160", "--patch", s["dir"], str(new)],
                        capture_output=True, stdin=subprocess.DEVNULL)
     (base / "changes.diff").write_bytes(p.stdout)
@@ -162,6 +187,8 @@ def review(name):
     state.setdefault("reviewed", {})[name] = {"commit": commit, "new": str(new)}
     save(STATE, state)
     print(f"{name}\n이전: {s['old']}\n새것: {commit}\n원본: {s['url']}\n바뀐 내용: {base / 'changes.diff'} ({len(p.stdout):,} 바이트)\n새 파일: {new}")
+    if s["kind"] == "watch":
+        print(f"옮겨 적어 쓰는 곳: {s['used_in']}. 설치하지 않음")
     edits = local_edits(s)
     if edits:
         print("주의, 직접 고친 파일이 있음:", ", ".join(edits))
@@ -225,6 +252,8 @@ def plugin_entry(name):
 
 def apply(name, force=False):
     name, s = pick(name)
+    if s["kind"] == "watch":
+        sys.exit(f"{name} 은 알리기만 하는 원본이라 적용하지 않음. 옮겨 적어 쓰는 곳: {s['used_in']}")
     state = load(STATE) or {}
     r = state.get("reviewed", {}).get(name)
     if not r:
@@ -239,7 +268,7 @@ def apply(name, force=False):
     safe = re.sub(r"[^\w-]+", "_", name)
     backup = WORK / "backups" / f"{safe}-{datetime.datetime.now():%Y%m%d-%H%M%S}"
     backup.parent.mkdir(parents=True, exist_ok=True)
-    record = {"kind": s["kind"], "dir": s["dir"], "backup": str(backup), "commit": s["old"], "to": r["commit"]}
+    record = {"kind": s["kind"], "dir": s["dir"], "backup": str(backup), "commit": s["old"], "to": ident(s, r["commit"])}
     if s["kind"] == "skill":
         record["lock"] = load(LOCK)["skills"][name]
     if s["kind"] == "plugin":
@@ -326,11 +355,16 @@ def rollback(name):
 
 def skip(name):
     name, s = pick(name)
-    commit = newer(s)
     state = load(STATE) or {}
-    state.setdefault("skipped", {})[name] = commit
+    commit = state.get("reviewed", {}).pop(name, {}).get("commit") or newer(s)
+    if not commit:
+        return print(f"{name}: 새 버전 없음")
+    if s["kind"] == "watch":  # 반영했든 안 했든 여기까지 본 것으로 적는다
+        state.setdefault("watched", {})[name] = {"commit": commit, "tree": ident(s, commit)}
+    else:
+        state.setdefault("skipped", {})[name] = ident(s, commit)
     save(STATE, state)
-    print(f"{name}: {commit} 은 건너뜀")
+    print(f"{name}: {commit[:10]} 은 확인한 것으로 적고 건너뜀")
 
 
 def hook():
