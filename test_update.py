@@ -6,6 +6,8 @@ T = Path(tempfile.mkdtemp(prefix="skill_updater_test_"))
 os.environ |= {"CLAUDE_CONFIG_DIR": str(T / "claude"), "SKILL_UPDATER_AGENTS": str(T / "agents"), "PYTHONIOENCODING": "utf-8", "SKILL_UPDATER_WATCH": str(T / "watch.json")}
 os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
 import update as u
+which = u.shutil.which
+u.shutil.which = lambda name: None if name == "agent-reach" else which(name)  # 진짜 agent-reach 의 새 버전이 섞이지 않게
 
 
 def sh(*a, cwd=None):
@@ -60,6 +62,26 @@ def skills():
     assert u.check()[0] == {}, "건너뛴 버전은 다른 파일이 바뀌어도 다시 알리지 않는다"
     assert cli("rollback", "demo")[0] == 0
     assert "v1" in (demo / "SKILL.md").read_text() and u.load(u.LOCK)["skills"]["demo"]["commit"] == old
+
+    # ~/.claude/skills 에 바로 설치된 스킬, 그리고 기록만 남은 지운 스킬
+    direct = T / "claude/skills/demo"
+    direct.parent.mkdir(parents=True, exist_ok=True)
+    os.rename(demo, direct)
+    v4 = commit(src, {"skills/demo/SKILL.md": md("demo", "v4"), "skills/demo/a.py": "x = 1\n"})
+    cli("review", "demo")
+    assert "+v4" in (u.WORK / "review/demo/changes.diff").read_text(encoding="utf-8")
+    assert cli("apply", "demo")[0] == 0 and "v4" in (direct / "SKILL.md").read_text() and not demo.exists()
+    # 저장소 맨 위에 SKILL.md 가 있는 스킬
+    top = T / "top"
+    t1 = commit(top, {"SKILL.md": md("top", "v1")})
+    u.shutil.copytree(top, T / "claude/skills/top", ignore=u.shutil.ignore_patterns(".git"))
+    u.save(u.LOCK, {"skills": u.load(u.LOCK)["skills"] | {"top": {"commit": t1, "skillPath": "SKILL.md", "sourceUrl": top.as_uri(), "skillFolderHash": t1}}})
+    commit(top, {"SKILL.md": md("top", "v2")})
+    assert "직접 고친" not in cli("review", "top")[1]
+    assert cli("apply", "top")[0] == 0 and "v2" in (T / "claude/skills/top/SKILL.md").read_text()
+    assert "top" not in u.check()[0]
+    u.rmtree(direct)
+    assert "demo" not in u.sources(), "지운 스킬은 다시 깔지 않는다"
     print("ok 스킬")
 
     # 옮겨 적어 쓰는 원본: 알리기만 한다

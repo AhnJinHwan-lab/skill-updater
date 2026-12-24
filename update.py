@@ -57,8 +57,12 @@ def sources():
     """업데이트를 받을 곳을 아는 것들. {이름: 정보}"""
     out = {}
     for name, v in ((load(LOCK) or {}).get("skills") or {}).items():
-        out[name] = {"kind": "skill", "url": v["sourceUrl"], "sub": str(Path(v["skillPath"]).parent.as_posix()),
-                     "dir": str(AGENTS / "skills" / name), "old": v.get("commit"), "tree": v.get("skillFolderHash")}
+        # 설치 방법에 따라 ~/.agents 대신 ~/.claude/skills 에 바로 들어 있다. 둘 다 없으면 지운 스킬이다
+        folder = next((d for d in (AGENTS / "skills" / name, CLAUDE / "skills" / name) if d.exists()), None)
+        if not folder:
+            continue
+        out[name] = {"kind": "skill", "url": v["sourceUrl"], "sub": v["skillPath"].rpartition("/")[0],  # 저장소 맨 위에 있으면 빈 값
+                     "dir": str(folder), "old": v.get("commit"), "tree": v.get("skillFolderHash")}
     for pid, entries in ((load(PLUGINS) or {}).get("plugins") or {}).items():
         market = CLAUDE / "plugins" / "marketplaces" / pid.split("@")[-1]
         rel = (entries[0].get("entryDeclarations") or {}).get("relativeSource")
@@ -266,7 +270,7 @@ def apply(name, force=False):
         sys.exit("새 버전에 깨진 파일이 있어 적용하지 않음 (지금 버전 그대로):\n" + "\n".join(bad))
 
     safe = re.sub(r"[^\w-]+", "_", name)
-    backup = WORK / "backups" / f"{safe}-{datetime.datetime.now():%Y%m%d-%H%M%S}"
+    backup = WORK / "backups" / f"{safe}-{datetime.datetime.now():%Y%m%d-%H%M%S-%f}"
     backup.parent.mkdir(parents=True, exist_ok=True)
     record = {"kind": s["kind"], "dir": s["dir"], "backup": str(backup), "commit": s["old"], "to": ident(s, r["commit"])}
     if s["kind"] == "skill":
